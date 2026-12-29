@@ -13,7 +13,7 @@ The media socket also accepts native IMAGE batches, VIDEO or AUDIO; use the Medi
 
 A ComfyUI custom node toolbox focused on multi-image references, SAM3/SAM3.1 person cutouts, SCAIL-2 mask workflows, image batch utilities, boolean routing, and group-based workflow switching.
 
-Current version: **v2.10.9**.
+Current version: **v2.10.10**.
 The latest version of **ManualRefCollage** is **v2.2.2**.
 
 <p align="right">
@@ -107,6 +107,10 @@ A group bypass and switch node that binds two ComfyUI Groups, switches which gro
 ---
 
 ## Changelog
+
+### v2.10.10
+
+- Fixed title boards still showing as plain notes in Nodes 2.0 when the NB-ComfyUI launcher is installed. The launcher keeps drawing them in classic mode; this toolbox now draws them in Nodes 2.0.
 
 ### v2.10.9
 

@@ -2,7 +2,8 @@ import { app } from "../../scripts/app.js";
 
 // Displays the title boards saved by the NB-ComfyUI launcher: built-in Note nodes
 // whose style is stored in properties.nb_title_board. Display only; when the
-// launcher is present its own title boards handle these nodes instead.
+// launcher is present it draws them in classic mode, but it has no drawing for
+// Vue nodes (Nodes 2.0), so those are always drawn here.
 
 const NOTE_TYPE = "Note";
 const BOARD_KEY = "nb_title_board";
@@ -175,6 +176,7 @@ function undecorate(node) {
   if (!node.feihouTitleBoardReady) return;
   node.feihouTitleBoardReady = false;
   for (const key of ["title_mode", "renderingColor", "renderingBgColor"]) delete node[key];
+  node.nbTitleBoardReady = false; // lets the launcher set up its own look again
   node.resizable = true;
   const widget = textWidget(node);
   if (widget?.visibility?.surfaces) widget.visibility.surfaces.canvas = "shown";
@@ -268,7 +270,7 @@ function syncVueBoards() {
   }
 }
 
-function install() {
+function install(launcherPresent) {
   const proto = window.LiteGraph?.registered_node_types?.[NOTE_TYPE]?.prototype;
   if (!proto) return;
 
@@ -291,26 +293,28 @@ function install() {
     document.head.append(style);
   }
 
-  const onDrawForeground = proto.onDrawForeground;
-  proto.onDrawForeground = function (ctx, ...rest) {
-    if (!isBoard(this) || broken) {
-      if (isBoard(this)) undecorate(this);
-      return onDrawForeground?.call(this, ctx, ...rest);
-    }
-    ctx.save();
-    try {
-      decorate(this);
-      const settings = readSettings(this);
-      const layout = layoutBoard(ctx, settings);
-      fitNode(this, layout);
-      paintBoard(ctx, settings, layout);
-    } catch (error) {
-      broken = true;
-      console.warn("[FeiHou Toolbox] title board drawing failed, showing plain notes", error);
-    } finally {
-      ctx.restore();
-    }
-  };
+  if (!launcherPresent) {
+    const onDrawForeground = proto.onDrawForeground;
+    proto.onDrawForeground = function (ctx, ...rest) {
+      if (!isBoard(this) || broken) {
+        if (isBoard(this)) undecorate(this);
+        return onDrawForeground?.call(this, ctx, ...rest);
+      }
+      ctx.save();
+      try {
+        decorate(this);
+        const settings = readSettings(this);
+        const layout = layoutBoard(ctx, settings);
+        fitNode(this, layout);
+        paintBoard(ctx, settings, layout);
+      } catch (error) {
+        broken = true;
+        console.warn("[FeiHou Toolbox] title board drawing failed, showing plain notes", error);
+      } finally {
+        ctx.restore();
+      }
+    };
+  }
 
   // Zoom, text, style, workflow and mode changes have no common event, so check every
   // frame; a board is only redrawn when something it depends on changed.
@@ -324,7 +328,6 @@ function install() {
 app.registerExtension({
   name: "FeiHou.TitleBoard",
   setup() {
-    if (app.extensions?.some((extension) => extension.name === NB_EXTENSION)) return;
-    install();
+    install(Boolean(app.extensions?.some((extension) => extension.name === NB_EXTENSION)));
   },
 });
