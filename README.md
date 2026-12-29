@@ -13,7 +13,7 @@ The media socket also accepts native IMAGE batches, VIDEO or AUDIO; use the Medi
 
 A ComfyUI custom node toolbox focused on multi-image references, SAM3/SAM3.1 person cutouts, SCAIL-2 mask workflows, image batch utilities, boolean routing, and group-based workflow switching.
 
-Current version: **v2.10.8**.
+Current version: **v2.10.9**.
 The latest version of **ManualRefCollage** is **v2.2.2**.
 
 <p align="right">
@@ -107,6 +107,13 @@ A group bypass and switch node that binds two ComfyUI Groups, switches which gro
 ---
 
 ## Changelog
+
+### v2.10.9
+
+- Title boards now display correctly in ComfyUI's modern nodes (Nodes 2.0): no extra title bar, no enlarged node, same look as in classic mode.
+- Fixed the Manual Reference Collage node in Nodes 2.0: the panel no longer covers the title, inputs and settings, images can be dragged, and the help button is back.
+- Fixed the large blank area at the bottom of `Video Combine 🎥🅥🅗🅢 V2` and FeiHou Video Preview in Nodes 2.0 when no video is loaded.
+- Classic mode is unchanged.
 
 ### v2.10.8
 

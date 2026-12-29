@@ -395,6 +395,7 @@ function addVideoPreview(nodeType, isInput = true) {
     previewWidget.videoEl.loop = true;
     previewWidget.videoEl.muted = true;
     previewWidget.videoEl.style.width = "100%";
+    previewWidget.videoEl.hidden = true; // an empty video still takes up space in Vue nodes
     previewWidget.videoEl.addEventListener("loadedmetadata", () => {
       previewWidget.aspectRatio = previewWidget.videoEl.videoWidth / previewWidget.videoEl.videoHeight;
       fitHeight(this);

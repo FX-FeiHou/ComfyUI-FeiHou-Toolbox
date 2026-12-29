@@ -33,6 +33,23 @@ const CSS = `
 .fh-manual-collage > * {
   pointer-events: auto;
 }
+/* Vue nodes size the panel from its content and inset it by 12px on both sides. */
+.lg-node .fh-manual-collage {
+  width: calc(100% + 24px);
+  height: auto !important;
+  margin: 0 -12px;
+}
+.fh-manual-collage .fh-help-btn {
+  display: none;
+  color: orange;
+  font-weight: bold;
+}
+.lg-node .fh-manual-collage .fh-help-btn {
+  display: inline-flex;
+}
+.lg-node .fh-manual-collage .fh-load-btn {
+  flex: 1 1 0;
+}
 .fh-prompt {
   width: 100%;
   min-height: 56px;
@@ -656,6 +673,10 @@ function createButton(text, className = "") {
   return button;
 }
 
+function isVueNodes() {
+  return Boolean(window.LiteGraph?.vueNodesMode);
+}
+
 function computeNodeDomHeight(node, size) {
   const baseHeight = size?.[1] || node?.size?.[1] || MIN_NODE_HEIGHT;
   const widgetY = node?._fhDomWidget?.last_y;
@@ -752,7 +773,10 @@ function buildManualUI(node) {
   const loadRow = document.createElement("div");
   loadRow.className = "fh-load-row";
   const loadBtn = createButton("载入图片", "fh-load-btn");
-  loadRow.append(loadBtn);
+  // Vue nodes do not draw the canvas help icon.
+  const helpBtn = createButton("?", "fh-help-btn");
+  helpBtn.addEventListener("click", () => toggleHelp());
+  loadRow.append(loadBtn, helpBtn);
 
   const body = document.createElement("div");
   body.className = "fh-body";
@@ -994,11 +1018,24 @@ function buildManualUI(node) {
     return [domWidth, domHeight];
   }
 
+  // Vue nodes stretch around their content without telling the graph, so work out that height here.
+  function getVueMinHeight(domHeight) {
+    const nodeEl = root.closest(".lg-node");
+    if (!nodeEl?.offsetWidth) return node._fhMinSize?.[1] || MIN_NODE_HEIGHT;
+    const nodeRect = nodeEl.getBoundingClientRect();
+    const scale = nodeRect.width / nodeEl.offsetWidth || 1;
+    const panelTop = (root.getBoundingClientRect().top - nodeRect.top) / scale;
+    const titleHeight = window.LiteGraph?.NODE_TITLE_HEIGHT || 30;
+    return Math.max(MIN_NODE_HEIGHT, Math.ceil(panelTop - titleHeight + domHeight + 12));
+  }
+
   function updateMinNodeSize() {
     const [domWidth, domHeight] = getIntrinsicDomMinSize();
     const widgetTop = node?._fhDomWidget?.last_y ?? 0;
     const minWidth = Math.max(MIN_NODE_WIDTH, domWidth);
-    const minHeight = Math.max(MIN_NODE_HEIGHT, widgetTop + domHeight + 10);
+    const minHeight = isVueNodes()
+      ? getVueMinHeight(domHeight)
+      : Math.max(MIN_NODE_HEIGHT, widgetTop + domHeight + 10);
     if (!node._fhMinSize || node._fhMinSize[0] !== minWidth || node._fhMinSize[1] !== minHeight) {
       node._fhMinSize = [minWidth, minHeight];
       node.min_size = [minWidth, minHeight];
@@ -1106,7 +1143,7 @@ function buildManualUI(node) {
 
   const onDocumentPointerDown = (event) => {
     if (!state.helpVisible) return;
-    if (helpText.contains(event.target)) return;
+    if (helpText.contains(event.target) || helpBtn.contains(event.target)) return;
     hideHelp();
   };
   document.addEventListener("pointerdown", onDocumentPointerDown, true);
@@ -1345,13 +1382,16 @@ function buildManualUI(node) {
     };
 
     const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", up, true);
       syncLayoutJson();
     };
 
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up, { once: true });
+    // Capture: Vue nodes stop pointer events from bubbling out of the widget.
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", up, true);
   }
 
   loadBtn.addEventListener("click", async (event) => {
@@ -1444,6 +1484,7 @@ function buildManualUI(node) {
     },
     updateHelpAnchor,
     updateMinNodeSize,
+    getContentHeight: () => getIntrinsicDomMinSize()[1],
     toggleHelp,
     hitHelpIcon(localPos) {
       const rect = getHelpIconRect();
@@ -1499,9 +1540,11 @@ app.registerExtension({
         serialize: false,
         hideOnZoom: false,
         margin: 0,
-        getMinHeight: () => 1,
+        getMinHeight: () => (isVueNodes() ? this._fhManual?.getContentHeight?.() ?? MIN_DOM_HEIGHT : 1),
       });
-      domWidget.computeSize = (width) => [width || 0, MIN_DOM_HEIGHT];
+      // The canvas fits the panel while drawing; Vue nodes need its real, growable height instead.
+      const computeSize = (width) => [width || 0, MIN_DOM_HEIGHT];
+      Object.defineProperty(domWidget, "computeSize", { configurable: true, get: () => (isVueNodes() ? undefined : computeSize) });
       domWidget.getHeight = () => MIN_DOM_HEIGHT;
       domWidget.getMinHeight = () => 1;
       this.resizable = true;
@@ -1559,7 +1602,7 @@ app.registerExtension({
 
     nodeType.prototype.onMouseDown = function (e, localPos, canvas) {
       const result = onMouseDown?.apply(this, arguments);
-      if (this._fhManual?.hitHelpIcon?.(localPos)) {
+      if (!isVueNodes() && this._fhManual?.hitHelpIcon?.(localPos)) {
         this._fhManual?.toggleHelp?.();
         return true;
       }

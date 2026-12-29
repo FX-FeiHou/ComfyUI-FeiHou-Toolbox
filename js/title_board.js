@@ -9,6 +9,11 @@ const BOARD_KEY = "nb_title_board";
 const NB_EXTENSION = "NB.LayoutTools";
 const TEXT_CLASS = "feihou-title-board-text";
 const STYLE_ID = "feihou-title-board-style";
+const VUE_ATTRIBUTE = "data-feihou-title-board";
+const VUE_LAYER_CLASS = "feihou-title-board-layer";
+// Vue nodes always reserve this title height above node.pos, even without a title bar.
+const VUE_TITLE_HEIGHT = 30;
+const MAX_CANVAS_SIDE = 8192;
 const TRANSPARENT = "rgba(0, 0, 0, 0)";
 
 // Values must match what the launcher saves, or boards would look different here.
@@ -78,9 +83,9 @@ function setShadow(ctx, color, blur, offset) {
   ctx.shadowOffsetY = offset;
 }
 
-function paintBoard(node, ctx) {
-  const settings = readSettings(node);
-  const { effect, fontSize, lines, align } = settings;
+// Shared by both renderers, so a board has the same size in either mode.
+function layoutBoard(ctx, settings) {
+  const { effect, fontSize, lines } = settings;
   const outline = settings.outline || Boolean(effect.outline);
   const shadow = settings.shadow || Boolean(effect.shadow);
 
@@ -91,9 +96,20 @@ function paintBoard(node, ctx) {
   const textWidth = Math.max(40, ...lines.map((line) => ctx.measureText(line || " ").width));
   const width = Math.ceil(textWidth + (settings.italic ? fontSize * 0.15 : 0) + padding * 2);
   const height = Math.ceil(lines.length * lineHeight + padding * 2);
+  return { outline, shadow, padding, lineHeight, width, height };
+}
+
+function fitNode(node, { width, height }) {
   if (Math.abs(node.size[0] - width) > 0.5 || Math.abs(node.size[1] - height) > 0.5) {
     node.setSize([width, height]);
   }
+}
+
+// Canvas shadows ignore the context scale; shadowScale corrects them when the
+// drawing is not made at the size it is shown.
+function paintBoard(ctx, settings, layout, shadowScale = 1) {
+  const { effect, fontSize, lines, align } = settings;
+  const { outline, shadow, padding, lineHeight, width, height } = layout;
 
   if (settings.background) {
     ctx.fillStyle = settings.background;
@@ -124,7 +140,7 @@ function paintBoard(node, ctx) {
   };
 
   // The drop shadow is cast once: by the outline when there is one, otherwise by the fill.
-  const dropShadow = (on) => setShadow(ctx, on ? "rgba(0, 0, 0, 0.6)" : "transparent", on ? fontSize * 0.12 : 0, on ? fontSize * 0.06 : 0);
+  const dropShadow = (on) => setShadow(ctx, on ? "rgba(0, 0, 0, 0.6)" : "transparent", on ? fontSize * 0.12 * shadowScale : 0, on ? fontSize * 0.06 * shadowScale : 0);
   if (outline) {
     dropShadow(shadow);
     ctx.lineJoin = "round";
@@ -133,7 +149,7 @@ function paintBoard(node, ctx) {
     lines.forEach((line, index) => ctx.strokeText(line, x, lineY(index)));
   }
   dropShadow(shadow && !outline);
-  if (effect.glow) setShadow(ctx, effect.glow, fontSize * 0.4, 0);
+  if (effect.glow) setShadow(ctx, effect.glow, fontSize * 0.4 * shadowScale, 0);
   lines.forEach((line, index) => {
     ctx.fillStyle = fillFor(line, index);
     ctx.fillText(line, x, lineY(index));
@@ -167,6 +183,91 @@ function undecorate(node) {
   node.setDirtyCanvas?.(true, true);
 }
 
+// Node elements currently showing a board, with the canvas and what was last drawn on it.
+const vueBoards = new Map();
+let measureContext = null;
+
+function releaseVueBoard(element) {
+  vueBoards.get(element)?.layer.remove();
+  vueBoards.delete(element);
+  element.removeAttribute(VUE_ATTRIBUTE);
+}
+
+function drawVueBoard(node, element) {
+  let board = vueBoards.get(element);
+  if (!board) {
+    const layer = document.createElement("div");
+    layer.className = VUE_LAYER_CLASS;
+    const canvas = document.createElement("canvas");
+    layer.append(canvas);
+    board = { layer, canvas, drawn: "", snapped: "" };
+    vueBoards.set(element, board);
+  }
+
+  const settings = readSettings(node);
+  measureContext ??= document.createElement("canvas").getContext("2d");
+  const layout = layoutBoard(measureContext, settings);
+  fitNode(node, layout);
+
+  // Drawn at the resolution it is shown at, with room for shadows and glow around the node.
+  const { width, height } = layout;
+  const bleed = Math.ceil(settings.fontSize * 0.5);
+  const shown = (app.canvas?.ds?.scale || 1) * (window.devicePixelRatio || 1);
+  const scale = Math.min(shown, MAX_CANVAS_SIDE / (Math.max(width, height) + bleed * 2));
+  const drawn = JSON.stringify([settings, width, height, shown]);
+  if (board.drawn !== drawn) {
+    const { canvas } = board;
+    canvas.width = Math.max(1, Math.ceil((width + bleed * 2) * scale));
+    canvas.height = Math.max(1, Math.ceil((height + bleed * 2) * scale));
+    canvas.style.width = `${canvas.width / scale}px`;
+    canvas.style.height = `${canvas.height / scale}px`;
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(scale, 0, 0, scale, bleed * scale, bleed * scale);
+    layoutBoard(ctx, settings); // sets the font
+    paintBoard(ctx, settings, layout, scale / shown);
+    board.drawn = drawn;
+  }
+  // Start on a whole screen pixel: between pixels the browser would blur the text.
+  const snapped = [0, 1].map((axis) => {
+    const at = (node.pos[axis] - bleed + (app.canvas?.ds?.offset?.[axis] ?? 0)) * shown;
+    return `${-bleed + (Math.round(at) - at) / shown}px`;
+  });
+  if (board.snapped !== snapped.join()) {
+    [board.canvas.style.left, board.canvas.style.top] = snapped;
+    board.snapped = snapped.join();
+  }
+  // The node's own content is hidden only once the drawing succeeded.
+  if (board.layer.parentElement !== element) element.append(board.layer);
+  if (!element.hasAttribute(VUE_ATTRIBUTE)) element.setAttribute(VUE_ATTRIBUTE, "");
+}
+
+function syncVueBoards() {
+  const current = new Set();
+  if (window.LiteGraph?.vueNodesMode) {
+    for (const node of app.canvas?.graph?._nodes ?? []) {
+      if (!isBoard(node) || broken) {
+        undecorate(node);
+        continue;
+      }
+      const element = document.querySelector(`.lg-node[data-node-id="${CSS.escape(String(node.id))}"]`);
+      if (!element) continue;
+      try {
+        decorate(node);
+        drawVueBoard(node, element);
+        current.add(element);
+      } catch (error) {
+        broken = true;
+        undecorate(node);
+        console.warn("[FeiHou Toolbox] title board drawing failed, showing plain notes", error);
+      }
+    }
+  }
+  // Vue may reuse an element for another node, so anything not drawn just now is released.
+  for (const element of [...vueBoards.keys()]) {
+    if (broken || !current.has(element)) releaseVueBoard(element);
+  }
+}
+
 function install() {
   const proto = window.LiteGraph?.registered_node_types?.[NOTE_TYPE]?.prototype;
   if (!proto) return;
@@ -174,8 +275,19 @@ function install() {
   if (!document.getElementById(STYLE_ID)) {
     const style = document.createElement("style");
     style.id = STYLE_ID;
-    // Vue nodes never call the canvas drawing, so they keep showing the text box.
-    style.textContent = `.${TEXT_CLASS} { display: none !important; } .lg-node .${TEXT_CLASS} { display: block !important; }`;
+    // Vue nodes never call the canvas drawing: they show the layer added by syncVueBoards,
+    // or the ordinary text box when there is none.
+    const board = `.lg-node[${VUE_ATTRIBUTE}]:not([data-collapsed])`;
+    style.textContent = `
+      .${TEXT_CLASS} { display: none !important; }
+      .lg-node .${TEXT_CLASS} { display: block !important; }
+      .${VUE_LAYER_CLASS} { display: none; }
+      ${board} { width: var(--node-width) !important; min-width: 0 !important; box-shadow: none !important; filter: none !important; pointer-events: none !important; }
+      ${board} > :not(.${VUE_LAYER_CLASS}):not([data-testid="node-state-outline-overlay"]) { display: none !important; }
+      ${board} > [data-testid="node-state-outline-overlay"] { top: ${VUE_TITLE_HEIGHT - 3}px !important; }
+      ${board}.pointer-events-auto > .${VUE_LAYER_CLASS} { pointer-events: auto; }
+      ${board} > .${VUE_LAYER_CLASS} { display: block; position: absolute; inset: ${VUE_TITLE_HEIGHT}px 0 0 0; }
+      .${VUE_LAYER_CLASS} > canvas { position: absolute; max-width: none; pointer-events: none; }`;
     document.head.append(style);
   }
 
@@ -188,7 +300,10 @@ function install() {
     ctx.save();
     try {
       decorate(this);
-      paintBoard(this, ctx);
+      const settings = readSettings(this);
+      const layout = layoutBoard(ctx, settings);
+      fitNode(this, layout);
+      paintBoard(ctx, settings, layout);
     } catch (error) {
       broken = true;
       console.warn("[FeiHou Toolbox] title board drawing failed, showing plain notes", error);
@@ -196,6 +311,14 @@ function install() {
       ctx.restore();
     }
   };
+
+  // Zoom, text, style, workflow and mode changes have no common event, so check every
+  // frame; a board is only redrawn when something it depends on changed.
+  const tick = () => {
+    syncVueBoards();
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
 }
 
 app.registerExtension({
